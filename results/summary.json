@@ -1,9 +1,0 @@
-[
-  {
-    "file": "mamo_easy_test.jsonl",
-    "total": 5,
-    "correct": 4,
-    "accuracy": 0.8,
-    "tolerance": 0.0001
-  }
-]

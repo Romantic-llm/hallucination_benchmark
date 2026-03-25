@@ -1,211 +1,369 @@
-import os
-import json
-import glob
-import sys
-import argparse
-import io
-import contextlib
-import traceback
-from typing import List, Dict, Any, Tuple
-from api_client import APIClient
+"""
+NLP4LP 幻觉基准测试流水线
 
-# Try to import gurobipy to check availability
+流程：
+  1. 加载 NLP4LP 数据集（data/testset/nlp4lp.jsonl）
+  2. 调用求解模型生成思考过程 + Gurobi 代码
+  3. 执行 Gurobi 代码，获取目标值
+  4. 与正确答案比较
+  5. 若答案错误，调用分类模型对幻觉类型进行分类
+  6. 将所有结果保存到 results/{模型名}.json
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import time
+import traceback
+from typing import Any, Dict, List, Optional, Tuple
+
+from api_client import APIClient, ClassifierClient, SolverClient
+
 try:
-    import gurobipy as gp
+    import gurobipy  # noqa: F401
     HAS_GUROBI = True
 except ImportError:
     HAS_GUROBI = False
-    print("Warning: gurobipy not found. Code execution will fail.")
+    print("Warning: gurobipy not installed. Code execution will fail.")
 
-class PipelineOptimizer:
-    def __init__(self, data_dir: str, api_client: APIClient, output_dir: str = "results", tolerance: float = 1e-3):
-        self.data_dir = data_dir
-        self.api_client = api_client
+NLP4LP_DATASET = os.path.join("data", "testset", "nlp4lp.jsonl")
+
+
+class NLP4LPPipeline:
+    """
+    评测流水线：针对 NLP4LP 数据集，求解 → 执行 → 比较 → 幻觉分类。
+    """
+
+    def __init__(
+        self,
+        solver_client: SolverClient,
+        classifier_client: ClassifierClient,
+        output_dir: str = "results",
+        tolerance: float = 1e-4,
+        dataset_path: str = NLP4LP_DATASET,
+    ):
+        self.solver_client = solver_client
+        self.classifier_client = classifier_client
         self.output_dir = output_dir
         self.tolerance = tolerance
-        
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
+        self.dataset_path = dataset_path
+        os.makedirs(output_dir, exist_ok=True)
 
-    def load_dataset(self, file_path: str) -> List[Dict[str, Any]]:
-        """Loads a JSONL dataset."""
-        data = []
-        with open(file_path, 'r', encoding='utf-8') as f:
+    # ── 数据加载 ────────────────────────────────────────────────────────────
+
+    def load_dataset(self) -> List[Dict[str, Any]]:
+        """从 JSONL 文件加载 NLP4LP 数据集。"""
+        data: List[Dict[str, Any]] = []
+        with open(self.dataset_path, "r", encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     data.append(json.loads(line))
+        print(f"已加载 {len(data)} 道题目：{self.dataset_path}")
         return data
+
+    # ── problem_info 加载 ────────────────────────────────────────────────────
+
+    def load_problem_info(self, ori: str) -> Optional[Dict[str, Any]]:
+        """
+        根据数据集条目的 ori 字段加载对应的 problem_info.json。
+
+        ori 格式示例："14_nlp4lp" → NLP4LP/data/14/problem_info.json
+        """
+        if not ori:
+            return None
+        folder = ori.split("_")[0]
+        path = os.path.join("NLP4LP", "data", folder, "problem_info.json")
+        if not os.path.exists(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    # ── 代码执行 ────────────────────────────────────────────────────────────
 
     def execute_code(self, code_str: str) -> Tuple[bool, str, float]:
         """
-        Executes the provided Python code (expected to use gurobipy).
-        Captures stdout to find 'Final Objective: <value>'.
-        
+        执行 LLM 生成的 Python/Gurobi 代码，解析目标值。
+
         Returns:
-            (success, log_output, objective_value)
+            (success, log, objective_value)
         """
         if not HAS_GUROBI:
-            return False, "Gurobi not installed", 0.0
+            return False, "gurobipy 未安装", 0.0
+        if not code_str or not code_str.strip():
+            return False, "代码为空", 0.0
 
-        # Capture stdout
-        f = io.StringIO()
-        
+        buf = io.StringIO()
         try:
-            with contextlib.redirect_stdout(f):
-                exec(code_str, {'__name__': '__main__'})
-            
-            output = f.getvalue()
-            
-            # Parse objective value from output
-            obj_val = 0.0
-            found_obj = False
-            
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                exec(code_str, {"__name__": "__main__"})  # noqa: S102
+
+            output = buf.getvalue()
             for line in output.splitlines():
                 if "Final Objective:" in line:
+                    val_str = line.split("Final Objective:")[1].strip()
+                    if val_str.lower() == "infeasible":
+                        return False, output + "\n模型不可行。", 0.0
                     try:
-                        val_str = line.split("Final Objective:")[1].strip()
-                        obj_val = float(val_str)
-                        found_obj = True
-                        break
+                        return True, output, float(val_str)
                     except ValueError:
                         continue
-            
-            if not found_obj:
-                 return False, output + "\nError: Could not parse 'Final Objective'.", 0.0
-                 
-            return True, output, obj_val
-            
+            return False, output + "\n错误：无法解析 'Final Objective: <数值>'。", 0.0
+
         except Exception:
-            return False, f.getvalue() + "\n" + traceback.format_exc(), 0.0
+            return False, buf.getvalue() + "\n" + traceback.format_exc(), 0.0
+
+    # ── 答案比较 ────────────────────────────────────────────────────────────
 
     def compare_results(self, predicted: float, actual: float) -> bool:
-        """
-        Compares predicted objective with actual value using relative error.
-        Formula: |(predicted - actual) / (actual + epsilon)| <= tolerance
-        """
-        epsilon = 1e-9
-        # 固定了epsilon为1e-9，可以修改
+        """论文评测指标：|(o - g) / (g + ε)| ≤ 10^-4，ε 为极小正数防止除零。"""
         try:
-            # Avoid division by zero issues if actual is very close to -epsilon
-            # The formula provided is | (o - g) / (g + epsilon) |
-            relative_error = abs((predicted - actual) / (actual + epsilon))
-            return relative_error <= self.tolerance
+            return abs((predicted - actual) / (actual + 1e-9)) <= self.tolerance
         except Exception:
             return False
 
-    def run(self, specific_file: str = None, limit: int = None):
-        """Runs the pipeline over datasets."""
-        
-        files = glob.glob(os.path.join(self.data_dir, "*.jsonl"))
-        if specific_file:
-            files = [specific_file]
-            
-        total_summary = []
+    # ── 主流程 ──────────────────────────────────────────────────────────────
 
-        for file_path in files:
-            file_name = os.path.basename(file_path)
-            print(f"Processing {file_name} with tolerance {self.tolerance}...")
-            
-            data = self.load_dataset(file_path)
-            if limit:
-                data = data[:limit]
-            
-            correct_count = 0
-            
-            # Prepare output files
-            correct_file = os.path.join(self.output_dir, f"correct_{file_name}")
-            wrong_file = os.path.join(self.output_dir, f"wrong_{file_name}")
-            
-            # Clear file contents
-            with open(correct_file, 'w', encoding='utf-8') as f: pass
-            with open(wrong_file, 'w', encoding='utf-8') as f: pass
+    def run(
+        self,
+        limit: Optional[int] = None,
+        start_from: int = 0,
+        resume: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """
+        运行完整流水线。
 
-            for i, item in enumerate(data):
-                question = item.get('question', '')
-                actual_answer = item.get('answer', 0)
-                
-                try:
-                    actual_answer = float(actual_answer)
-                except ValueError:
-                    pass 
-                
-                print(f"  Sample {i+1}/{len(data)}: Running...", end="\r")
-                
-                # 1. Generate Solution
-                response = self.api_client.generate_solution(question)
-                thoughts = response.get('thoughts', '')
-                code = response.get('code', '')
-                
-                # 2. Execute Code
-                success, log, predicted_val = self.execute_code(code)
-                
-                # 3. Compare Results
-                is_correct = False
-                if success:
-                    is_correct = self.compare_results(predicted_val, actual_answer)
-                
-                if is_correct:
-                    correct_count += 1
-                
-                # Record result
-                result_item = {
-                    "index": i,
-                    "question": question,
-                    "actual_answer": actual_answer,
-                    "predicted_answer": predicted_val if success else "Error",
-                    "is_correct": is_correct,
-                    "execution_success": success,
-                    "tolerance_used": self.tolerance,
-                    "thoughts": thoughts,
-                    "code": code,
-                    "execution_log": log
-                }
-                
-                # Streaming write to appropriate file
-                target_file = correct_file if is_correct else wrong_file
-                with open(target_file, 'a', encoding='utf-8') as f:
-                    f.write(json.dumps(result_item, ensure_ascii=False) + "\n")
-            
-            accuracy = correct_count / len(data) if len(data) > 0 else 0
-            print(f"\n  Finished {file_name}. Accuracy: {correct_count}/{len(data)} ({accuracy*100:.2f}%)")
-            
-            total_summary.append({
-                "file": file_name,
-                "total": len(data),
-                "correct": correct_count,
-                "accuracy": accuracy,
-                "tolerance": self.tolerance
-            })
+        Args:
+            limit:      最多处理的题目数量（None = 全部）
+            start_from: 从第几道题开始（按列表序号，0-based）
+            resume:     是否从已有结果继续（跳过已处理的题目）
 
-        # Save summary
-        with open(os.path.join(self.output_dir, "summary.json"), 'w', encoding='utf-8') as f:
-            json.dump(total_summary, f, indent=2)
-            
-        print("\nPipeline Complete. Summary:")
-        for summary in total_summary:
-            print(f"{summary['file']}: {summary['accuracy']*100:.2f}% ({summary['correct']}/{summary['total']})")
+        Returns:
+            (results_list, summary_dict)
+        """
+        data = self.load_dataset()
+        if limit:
+            data = data[:limit]
+
+        # 输出文件以求解模型命名
+        safe_name = self.solver_client.model_name.replace("/", "-").replace(":", "-")
+        output_file = os.path.join(self.output_dir, f"{safe_name}.json")
+
+        # 断点续跑：加载已有结果
+        results: List[Dict[str, Any]] = []
+        processed_indices: set = set()
+
+        if resume and os.path.exists(output_file):
+            try:
+                with open(output_file, "r", encoding="utf-8") as f:
+                    results = json.load(f)
+                processed_indices = {r["index"] for r in results}
+                print(f"续跑模式：已加载 {len(results)} 条已有结果。")
+            except (json.JSONDecodeError, KeyError):
+                results = []
+                print("无法读取已有结果，从头开始。")
+
+        correct_count = sum(1 for r in results if r.get("is_correct", False))
+
+        print(f"\n求解模型：{self.solver_client.model_name}")
+        print(f"分类模型：{self.classifier_client.model_name}")
+        print(f"数据集  ：{self.dataset_path}（{len(data)} 道题）")
+        print(f"容差    ：{self.tolerance}")
+        print(f"输出文件：{output_file}")
+        print("=" * 60)
+
+        for i, item in enumerate(data):
+            if i < start_from:
+                continue
+
+            item_index = item.get("index", i)
+            if item_index in processed_indices:
+                continue
+
+            question = item.get("question", "")
+            correct_answer = item.get("answer", 0)
+            ori = item.get("ori", "")
+
+            try:
+                correct_answer = float(correct_answer)
+            except (ValueError, TypeError):
+                pass
+
+            total_so_far = len(results) + 1
+            print(f"\n[{total_so_far}/{len(data)}] 题目索引={item_index}  ori={ori}")
+
+            # ── Step 1：调用求解模型 ─────────────────────────────────────
+            print(f"  [1/3] 调用求解模型 ({self.solver_client.model_name})...", end="", flush=True)
+            t0 = time.time()
+            response = self.solver_client.generate_solution(question)
+            thoughts: str = response.get("thoughts", "")
+            code: str = response.get("code", "")
+            print(f" 完成（{time.time() - t0:.1f}s）")
+
+            # ── Step 2：执行代码 ─────────────────────────────────────────
+            print("  [2/3] 执行 Gurobi 代码...", end="", flush=True)
+            t1 = time.time()
+            success, log, predicted_val = self.execute_code(code)
+            print(f" 完成（{time.time() - t1:.1f}s）")
+
+            # ── Step 3：比较结果 ─────────────────────────────────────────
+            is_correct = success and self.compare_results(predicted_val, correct_answer)
+            if is_correct:
+                correct_count += 1
+                print(
+                    f"  结果：✓ 正确  "
+                    f"（预测={predicted_val:.6g}，正确={correct_answer:.6g}）"
+                )
+            else:
+                pred_display = "执行失败" if not success else f"{predicted_val:.6g}"
+                print(
+                    f"  结果：✗ 错误  "
+                    f"（预测={pred_display}，正确={correct_answer:.6g}）"
+                )
+
+            # ── Step 4：幻觉分类（仅在答案错误时）───────────────────────
+            hallucination_classification: Optional[Dict[str, Any]] = None
+            if not is_correct:
+                print(
+                    f"  [3/3] 调用分类模型 ({self.classifier_client.model_name})...",
+                    end="",
+                    flush=True,
+                )
+                t2 = time.time()
+                problem_info = self.load_problem_info(ori)
+                hallucination_classification = self.classifier_client.classify_hallucination(
+                    question=question,
+                    correct_answer=correct_answer,
+                    predicted_answer=predicted_val if success else "execution_failed",
+                    thoughts=thoughts,
+                    code=code,
+                    execution_log=log,
+                    problem_info=problem_info,
+                )
+                print(f" 完成（{time.time() - t2:.1f}s）")
+                primary = hallucination_classification.get("primary_category", "未知")
+                tertiary = hallucination_classification.get("tertiary_category", "N/A")
+                print(f"  分类结果：{primary}  >  {tertiary}")
+
+            # ── 记录结果 ─────────────────────────────────────────────────
+            result_item: Dict[str, Any] = {
+                "index": item_index,
+                "ori": ori,
+                "question": question,
+                "correct_answer": correct_answer,
+                "predicted_answer": predicted_val if success else "execution_failed",
+                "is_correct": is_correct,
+                "execution_success": success,
+                "tolerance_used": self.tolerance,
+                "solver_model": self.solver_client.model_name,
+                "thoughts": thoughts,
+                "code": code,
+                "execution_log": log,
+                "hallucination_classification": hallucination_classification,
+            }
+
+            results.append(result_item)
+
+            # 每道题处理完后立即保存（防止中途中断丢失数据）
+            with open(output_file, "w", encoding="utf-8") as f:
+                json.dump(results, f, ensure_ascii=False, indent=2)
+
+        # ── 汇总统计 ────────────────────────────────────────────────────────
+        total = len(results)
+        wrong_count = total - correct_count
+        accuracy = correct_count / total if total > 0 else 0.0
+
+        print("\n" + "=" * 60)
+        print("流水线完成！")
+        print(f"总题数：{total}  正确：{correct_count}  错误：{wrong_count}")
+        print(f"准确率：{accuracy * 100:.2f}%")
+        print(f"结果已保存至：{output_file}")
+
+        summary = {
+            "solver_model": self.solver_client.model_name,
+            "classifier_model": self.classifier_client.model_name,
+            "dataset": self.dataset_path,
+            "total": total,
+            "correct": correct_count,
+            "wrong": wrong_count,
+            "accuracy": accuracy,
+            "tolerance": self.tolerance,
+        }
+
+        summary_file = os.path.join(self.output_dir, f"{safe_name}_summary.json")
+        with open(summary_file, "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+
+        return results, summary
+
+
+# ── 向后兼容：保留旧 PipelineOptimizer 类名 ─────────────────────────────────
+class PipelineOptimizer(NLP4LPPipeline):
+    """向后兼容包装，新代码请使用 NLP4LPPipeline。"""
+
+    def __init__(
+        self,
+        data_dir: str = "data/testset",
+        api_client: Optional[APIClient] = None,
+        output_dir: str = "results",
+        tolerance: float = 1e-4,
+    ):
+        solver = api_client or SolverClient()
+        classifier = ClassifierClient()
+        super().__init__(
+            solver_client=solver,
+            classifier_client=classifier,
+            output_dir=output_dir,
+            tolerance=tolerance,
+            dataset_path=NLP4LP_DATASET,
+        )
+
+    def run(self, specific_file=None, limit=None, **kwargs):  # type: ignore[override]
+        return super().run(limit=limit)
+
+
+# ── 命令行入口 ────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Optimization Pipeline")
-    parser.add_argument("--data_dir", type=str, default="data/testset", help="Directory containing JSONL datasets")
-    parser.add_argument("--file", type=str, help="Run only on this specific file path")
-    parser.add_argument("--limit", type=int, help="Limit number of samples per file for testing")
-    parser.add_argument("--model", type=str, default="gpt-4", help="Model name")
-    parser.add_argument("--tolerance", type=float, default=1e-3, help="Error tolerance for answer comparison")
-    
-    args = parser.parse_args()
-    
-    if not os.getenv("LLM_API_KEY"):
-        print("Error: LLM_API_KEY environment variable not set.")
-        sys.exit(1)
-        
-    client = APIClient(model_name=args.model)
-    
-    optimizer = PipelineOptimizer(
-        data_dir=args.data_dir,
-        api_client=client,
-        output_dir="results",
-        tolerance=args.tolerance
+    parser = argparse.ArgumentParser(
+        description="NLP4LP 幻觉基准测试流水线",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    
-    optimizer.run(specific_file=args.file, limit=args.limit)
+    parser.add_argument("--solver-model", default="deepseek-chat", help="求解模型名称")
+    parser.add_argument("--solver-api-key", default=None, help="求解模型 API Key（默认读取 LLM_API_KEY）")
+    parser.add_argument("--solver-base-url", default="https://api.deepseek.com/v1", help="求解模型 API Base URL")
+    parser.add_argument("--cls-model", default="deepseek-chat", help="分类模型名称（固定）")
+    parser.add_argument("--cls-api-key", default=None, help="分类模型 API Key（默认读取 LLM_API_KEY）")
+    parser.add_argument("--cls-base-url", default="https://api.deepseek.com/v1", help="分类模型 API Base URL")
+    parser.add_argument("--dataset", default=NLP4LP_DATASET, help="NLP4LP 数据集路径")
+    parser.add_argument("--tolerance", type=float, default=1e-4, help="答案比较容差（论文默认 1e-4）")
+    parser.add_argument("--limit", type=int, default=None, help="最多处理的题目数量")
+    parser.add_argument("--start-from", type=int, default=0, help="从第几道题开始（0-based）")
+    parser.add_argument("--resume", action="store_true", help="从已有结果继续（跳过已处理题目）")
+    parser.add_argument("--output-dir", default="results", help="输出目录")
+
+    args = parser.parse_args()
+
+    solver = SolverClient(
+        api_key=args.solver_api_key,
+        base_url=args.solver_base_url,
+        model_name=args.solver_model,
+    )
+    classifier = ClassifierClient(
+        api_key=args.cls_api_key,
+        base_url=args.cls_base_url,
+        model_name=args.cls_model,
+    )
+    pipeline = NLP4LPPipeline(
+        solver_client=solver,
+        classifier_client=classifier,
+        output_dir=args.output_dir,
+        tolerance=args.tolerance,
+        dataset_path=args.dataset,
+    )
+    pipeline.run(limit=args.limit, start_from=args.start_from, resume=args.resume)

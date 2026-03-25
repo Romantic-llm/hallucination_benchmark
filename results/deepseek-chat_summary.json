@@ -1,0 +1,10 @@
+{
+  "solver_model": "deepseek-chat",
+  "classifier_model": "deepseek-chat",
+  "dataset": "data/testset/nlp4lp.jsonl",
+  "total": 5,
+  "correct": 3,
+  "wrong": 2,
+  "accuracy": 0.6,
+  "tolerance": 0.0001
+}

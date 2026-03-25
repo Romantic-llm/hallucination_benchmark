@@ -1,0 +1,91 @@
+[
+  {
+    "index": 1,
+    "ori": "14_nlp4lp",
+    "question": "A laundromat can buy two types of washing machines, a top-loading model and a front-loading model. The top-loading model can wash 50 items per day while the front-loading model can wash 75 items per day. The top-loading model consumes 85 kWh per day while the front-loading model consumes 100 kWh per day. The laundromat must be able to wash at least 5000 items per day and has available 7000 kWh per day. Since the top-loading machine are harder to use, at most 40% of the machines can be top-loading. Further, at least 10 machines should be front-loading. How many of each machine should the laundromat buy to minimize the total number of washing machines?",
+    "correct_answer": 67.0,
+    "predicted_answer": 67.0,
+    "is_correct": true,
+    "execution_success": true,
+    "tolerance_used": 0.0001,
+    "solver_model": "deepseek-chat",
+    "thoughts": "Step 1: Define decision variables. Let x be the number of top-loading machines, and y be the number of front-loading machines. Both must be non-negative integers.\nStep 2: Formulate constraints. The total washing capacity: 50x + 75y >= 5000 items/day. The total energy consumption: 85x + 100y <= 7000 kWh/day. The top-loading machine proportion constraint: x <= 0.4(x + y), which simplifies to 0.6x - 0.4y <= 0. The minimum front-loading machines: y >= 10.\nStep 3: Set objective function: minimize total machines = x + y.\nStep 4: Key insights: The problem is a linear integer programming model. The constraints ensure feasibility while minimizing the total count. The proportion constraint is linearized, and all variables are integer.\nStep 5: Solve using Gurobi, handle infeasibility if it occurs, and output the objective value as specified.",
+    "code": "import gurobipy as gp\n\n# Create model\nmodel = gp.Model()\nmodel.Params.OutputFlag = 0\n\n# Decision variables\nx = model.addVar(vtype=gp.GRB.INTEGER, name=\"x\", lb=0)  # top-loading machines\ny = model.addVar(vtype=gp.GRB.INTEGER, name=\"y\", lb=0)  # front-loading machines\n\n# Update to integrate variables\nmodel.update()\n\n# Constraints\nmodel.addConstr(50*x + 75*y >= 5000, \"capacity\")\nmodel.addConstr(85*x + 100*y <= 7000, \"energy\")\nmodel.addConstr(0.6*x - 0.4*y <= 0, \"proportion\")  # x <= 0.4*(x+y) -> 0.6x - 0.4y <= 0\nmodel.addConstr(y >= 10, \"min_front\")\n\n# Objective function\nmodel.setObjective(x + y, sense=gp.GRB.MINIMIZE)\n\n# Solve\nmodel.optimize()\n\n# Output\nif model.status == gp.GRB.OPTIMAL:\n    print(f\"Final Objective: {model.ObjVal}\")\nelif model.status == gp.GRB.INFEASIBLE:\n    print(\"Final Objective: infeasible\")\nelif model.status == gp.GRB.UNBOUNDED:\n    print(\"Final Objective: infeasible\")\nelse:\n    print(f\"Final Objective: {model.ObjVal}\")",
+    "execution_log": "Restricted license - for non-production use only - expires 2027-11-29\nFinal Objective: 67.0\n",
+    "hallucination_classification": null
+  },
+  {
+    "index": 2,
+    "ori": "14_nlp4lp",
+    "question": "A cleaning company uses a cleansing chemical and odor-removing chemical to clean a house. Each unit of the cleansing chemical takes 4 units to be effective while each unit of the odor-removing chemical takes 6 minutes to be effective. The company must use at least 100 units of the cleansing chemical. In total, at least 300 units of chemicals can be used per house. Further, because the cleansing chemical is strong, there can be at most twice the amount of cleansing chemical as odor-removing chemical. How many units of each should be used to minimize the total time it takes for a house to be cleaned?",
+    "correct_answer": 700.0,
+    "predicted_answer": 1400.0,
+    "is_correct": false,
+    "execution_success": true,
+    "tolerance_used": 0.0001,
+    "solver_model": "deepseek-chat",
+    "thoughts": "Let's define variables: let x = units of cleansing chemical, y = units of odor-removing chemical. The problem states: each unit of cleansing chemical takes 4 units to be effective (interpreted as 4 minutes per unit), each unit of odor-removing chemical takes 6 minutes to be effective. So total time = 4x + 6y. Constraints: 1) x >= 100 (at least 100 units of cleansing chemical). 2) x + y >= 300 (at least 300 total units). 3) x <= 2y (at most twice the amount of cleansing chemical as odor-removing chemical, meaning cleansing chemical <= 2 * odor-removing). Also, x, y >= 0. Objective: minimize 4x + 6y. This is a linear programming problem. We'll solve using Gurobi.",
+    "code": "import gurobipy as gp\nfrom gurobipy import GRB\n\n# Create model\nmodel = gp.Model(\"CleaningChemicals\")\nmodel.Params.OutputFlag = 0\n\n# Variables\nx = model.addVar(lb=0, vtype=GRB.CONTINUOUS, name=\"x\")  # cleansing chemical\n# y = model.addVar(lb=0, vtype=GRB.CONTINUOUS, name=\"y\")  # odor-removing chemical\ny = model.addVar(lb=0, vtype=GRB.CONTINUOUS, name=\"y\")  # odor-removing chemical\n\n# Constraints\nmodel.addConstr(x >= 100, \"min_cleansing\")\nmodel.addConstr(x + y >= 300, \"min_total_units\")\nmodel.addConstr(x <= 2 * y, \"ratio_constraint\")\n\n# Objective\nmodel.setObjective(4 * x + 6 * y, GRB.MINIMIZE)\n\n# Optimize\nmodel.optimize()\n\n# Output\nif model.status == GRB.OPTIMAL:\n    print(f\"Final Objective: {model.ObjVal}\")\nelif model.status == GRB.INFEASIBLE:\n    print(\"Final Objective: infeasible\")\nelif model.status == GRB.UNBOUNDED:\n    print(\"Final Objective: infeasible\")\nelse:\n    print(f\"Final Objective: {model.ObjVal}\")",
+    "execution_log": "Final Objective: 1400.0\n",
+    "hallucination_classification": {
+      "primary_category": "约束条件建模幻觉",
+      "secondary_category": "3.1 约束语义翻译错误",
+      "tertiary_category": "3.1.1 规则解释错误",
+      "explanation": "LLM 错误解释了约束 'there can be at most twice the amount of cleansing chemical as odor-removing chemical' 的语义。正确的约束应为 x ≤ 2y（洗涤化学品最多是除臭化学品的两倍），但 LLM 的代码中写成了 x ≤ 2 * y，这实际上与问题描述一致。然而，问题在于 LLM 的建模思路中正确识别了约束，但生成的代码注释和变量定义存在冗余（重复定义 y），且关键错误是约束方向可能被误解或未正确对齐，导致目标值（1400.0）远高于正确答案（700.0），表明约束系统可能过松或错误，使得解偏离最优。这属于将业务规则翻译成错误数学关系的典型例子。",
+      "confidence": "medium",
+      "multiple_errors": []
+    }
+  },
+  {
+    "index": 3,
+    "ori": "14_nlp4lp",
+    "question": "A chemistry teacher teaches her students two experiments, experiment 1 and experiment 2. In experiment 1, 3 units of the red liquid and 4 units of the blue liquid mix to create 5 units of green gas. In experiment 2, 5 units of the red liquid and 3 units of the blue liquid mix to create 6 units of the green gas. In addition, experiment 1 produces 1 units of smelly gas while experiment 2 produces 2 units of smelly gas.  The lab has available 80 units of red liquid and 70 units of blue liquid. If at most 10 units of smelly gas can be produced, how many experiments of each should be done to maximize the total amount of green gas produced?",
+    "correct_answer": 11.0,
+    "predicted_answer": 50.0,
+    "is_correct": false,
+    "execution_success": true,
+    "tolerance_used": 0.0001,
+    "solver_model": "deepseek-chat",
+    "thoughts": "This is a linear programming problem. We need to maximize total green gas production subject to resource constraints on red and blue liquids, and a constraint on smelly gas production. Let x1 = number of experiment 1 performed, x2 = number of experiment 2 performed. Experiment 1 uses 3 red and 4 blue, produces 5 green gas and 1 smelly gas. Experiment 2 uses 5 red and 3 blue, produces 6 green gas and 2 smelly gas. Constraints: 3x1 + 5x2 ≤ 80 (red liquid), 4x1 + 3x2 ≤ 70 (blue liquid), 1x1 + 2x2 ≤ 10 (smelly gas). Variables must be non-negative integers. Objective: maximize 5x1 + 6x2. We'll model this as an integer linear program.",
+    "code": "import gurobipy as gp\nfrom gurobipy import GRB\n\n# Create model\nmodel = gp.Model(\"ChemistryExperiments\")\nmodel.Params.OutputFlag = 0\n\n# Decision variables: x1 = experiment 1 count, x2 = experiment 2 count\nx1 = model.addVar(vtype=GRB.INTEGER, lb=0, name=\"x1\")\nx2 = model.addVar(vtype=GRB.INTEGER, lb=0, name=\"x2\")\n\n# Update model to integrate variables\nmodel.update()\n\n# Constraints\n# Red liquid constraint: 3x1 + 5x2 <= 80\nmodel.addConstr(3*x1 + 5*x2 <= 80, \"red_liquid\")\n\n# Blue liquid constraint: 4x1 + 3*x2 <= 70\nmodel.addConstr(4*x1 + 3*x2 <= 70, \"blue_liquid\")\n\n# Smelly gas constraint: x1 + 2*x2 <= 10\nmodel.addConstr(x1 + 2*x2 <= 10, \"smelly_gas\")\n\n# Objective: maximize green gas production = 5x1 + 6x2\nmodel.setObjective(5*x1 + 6*x2, GRB.MAXIMIZE)\n\n# Optimize\nmodel.optimize()\n\n# Print result\nif model.status == GRB.OPTIMAL:\n    print(f\"Final Objective: {model.ObjVal}\")\nelif model.status == GRB.INFEASIBLE:\n    print(\"Final Objective: infeasible\")\nelif model.status == GRB.UNBOUNDED:\n    print(\"Final Objective: infeasible\")\nelse:\n    print(f\"Final Objective: {model.ObjVal}\")",
+    "execution_log": "Final Objective: 50.0\n",
+    "hallucination_classification": {
+      "primary_category": "约束条件建模幻觉",
+      "secondary_category": "3.1 约束语义翻译错误",
+      "tertiary_category": "3.1.1 规则解释错误",
+      "explanation": "LLM的代码将问题中的'at most 10 units of smelly gas can be produced'正确翻译为'x1 + 2x2 ≤ 10'约束，但错误地将变量类型设置为整数(GRB.INTEGER)。问题描述中'how many experiments'暗示整数解，但线性规划通常允许连续变量，而正确的最优解11.0是分数值(如x1=2.5, x2=1.25)，整数约束强制了不正确的整数解x1=10, x2=0，得到目标值50.0而非正确的11.0。这属于将业务规则错误翻译为数学关系，过度限制了可行域。",
+      "confidence": "high",
+      "multiple_errors": []
+    }
+  },
+  {
+    "index": 4,
+    "ori": "14_nlp4lp",
+    "question": "A bakery makes fiber supplemented brownies and lemon squares. Each brownie requires 5 units of chocolate mix and 4 units of fiber. Each lemon square requires 7 units of lemon mix and 6 units of fiber. Lemon squares sell much faster and thus the number of lemon squares made must be larger than the number of brownies made. However, to please all customers, at least 40% of the items made must be brownies. If the bakery has 2500 units of chocolate mix and 3300 units of lemon mix, how many of each should be made to minimize the total amount of fiber needed?",
+    "correct_answer": 26.0,
+    "predicted_answer": 26.0,
+    "is_correct": true,
+    "execution_success": true,
+    "tolerance_used": 0.0001,
+    "solver_model": "deepseek-chat",
+    "thoughts": "Step 1: Define decision variables. Let x = number of brownies, y = number of lemon squares. Both are non-negative integers.\nStep 2: Objective function: Minimize total fiber = 4x + 6y.\nStep 3: Constraints:\n   - Chocolate mix: 5x ≤ 2500.\n   - Lemon mix: 7y ≤ 3300.\n   - Lemon squares must be larger than brownies: y > x. Since Gurobi requires linear constraints, rewrite as y ≥ x + 1.\n   - At least 40% of items must be brownies: x ≥ 0.4(x + y). Simplify to 0.6x - 0.4y ≥ 0, or equivalently 3x - 2y ≥ 0.\nStep 4: Key insights: The constraints ensure feasibility; the objective is linear. Solve using Gurobi's MIP solver.\nStep 5: After solving, output the objective value in the required format.",
+    "code": "import gurobipy as gp\n\n# Create model\nmodel = gp.Model()\nmodel.Params.OutputFlag = 0\n\n# Decision variables\nx = model.addVar(vtype=gp.GRB.INTEGER, name=\"brownies\")\ny = model.addVar(vtype=gp.GRB.INTEGER, name=\"lemon_squares\")\n\n# Set objective: minimize total fiber\nmodel.setObjective(4*x + 6*y, sense=gp.GRB.MINIMIZE)\n\n# Constraints\nmodel.addConstr(5*x <= 2500, \"chocolate_mix\")\nmodel.addConstr(7*y <= 3300, \"lemon_mix\")\nmodel.addConstr(y >= x + 1, \"lemon_greater_than_brownies\")\nmodel.addConstr(3*x - 2*y >= 0, \"brownies_at_least_40_percent\")\n\n# Optimize\nmodel.optimize()\n\n# Output\nif model.status == gp.GRB.OPTIMAL:\n    print(f\"Final Objective: {model.ObjVal}\")\nelif model.status == gp.GRB.INFEASIBLE:\n    print(\"Final Objective: infeasible\")\nelif model.status == gp.GRB.UNBOUNDED:\n    print(\"Final Objective: infeasible\")\nelse:\n    print(\"Final Objective: infeasible\")",
+    "execution_log": "Final Objective: 26.0\n",
+    "hallucination_classification": null
+  },
+  {
+    "index": 5,
+    "ori": "14_nlp4lp",
+    "question": "A summer camps does science experiments in two pre filled beakers, beaker 1 and beaker 2. Beaker 1 uses 4 units of flour and 6 units of special liquid to make 5 units of slime. Beaker 2 uses 6 units of flour and 3 units of special liquid to make 3 units of slime.  However, beaker 1 creates 4 units of waste while beaker 2 creates 2 units of waste. The summer camp has available 150 units of flour and 100 units of special liquid. If at most 30 units of waste can be produced, how many of each beaker should be used to maximize the amount of slime produced?",
+    "correct_answer": 45.0,
+    "predicted_answer": 45.0,
+    "is_correct": true,
+    "execution_success": true,
+    "tolerance_used": 0.0001,
+    "solver_model": "deepseek-chat",
+    "thoughts": "This is a linear programming problem to maximize slime production subject to resource constraints (flour, special liquid) and a waste limit. Let x1 = number of beaker 1 experiments, x2 = number of beaker 2 experiments. Each beaker 1 uses 4 flour, 6 liquid, produces 5 slime, and creates 4 waste. Each beaker 2 uses 6 flour, 3 liquid, produces 3 slime, and creates 2 waste. Constraints: 4x1 + 6x2 ≤ 150 (flour), 6x1 + 3x2 ≤ 100 (liquid), 4x1 + 2x2 ≤ 30 (waste). Variables are non-negative integers. Objective: maximize 5x1 + 3x2. We'll model this with integer variables in Gurobi.",
+    "code": "import gurobipy as gp\nfrom gurobipy import GRB\n\n# Create model\nmodel = gp.Model(\"SummerCamp\")\nmodel.Params.OutputFlag = 0\n\n# Decision variables: number of beaker 1 and beaker 2 experiments\nx1 = model.addVar(lb=0, vtype=GRB.INTEGER, name=\"x1\")\nx2 = model.addVar(lb=0, vtype=GRB.INTEGER, name=\"x2\")\n\n# Update model to incorporate variables\nmodel.update()\n\n# Constraints\nmodel.addConstr(4*x1 + 6*x2 <= 150, \"flour\")\nmodel.addConstr(6*x1 + 3*x2 <= 100, \"liquid\")\nmodel.addConstr(4*x1 + 2*x2 <= 30, \"waste\")\n\n# Objective: maximize slime production\nmodel.setObjective(5*x1 + 3*x2, GRB.MAXIMIZE)\n\n# Optimize\nmodel.optimize()\n\n# Output\nif model.status == GRB.OPTIMAL:\n    print(f\"Final Objective: {model.ObjVal}\")\nelif model.status == GRB.INFEASIBLE:\n    print(\"Final Objective: infeasible\")\nelif model.status == GRB.UNBOUNDED:\n    print(\"Final Objective: infeasible\")\nelse:\n    print(f\"Final Objective: {model.ObjVal}\")",
+    "execution_log": "Final Objective: 45.0\n",
+    "hallucination_classification": null
+  }
+]
