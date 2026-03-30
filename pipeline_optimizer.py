@@ -246,8 +246,10 @@ class NLP4LPPipeline:
                     problem_info=problem_info,
                 )
                 print(f" 完成（{time.time() - t2:.1f}s）")
+                first_stage = hallucination_classification.get("first_error_stage", "未知")
                 primary = hallucination_classification.get("primary_category", "未知")
                 tertiary = hallucination_classification.get("tertiary_category", "N/A")
+                print(f"  首个错误阶段：{first_stage}")
                 print(f"  分类结果：{primary}  >  {tertiary}")
 
             # ── 记录结果 ─────────────────────────────────────────────────
